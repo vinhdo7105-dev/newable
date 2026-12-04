@@ -1,0 +1,95 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cinema-root-local}
+      MYSQL_DATABASE: cinema_catalog
+      MYSQL_USER: cinema
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-cinema-local}
+    ports:
+      - "3307:3306"
+    volumes:
+      - cinema-mysql-data:/var/lib/mysql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  identity-service:
+    build:
+      context: ./services
+      dockerfile: Dockerfile
+      args:
+        SERVICE_MODULE: identity-service
+    environment:
+      DB_URL: jdbc:mysql://mysql:3306/cinema_identity?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      DB_USER: cinema
+      DB_PASSWORD: ${MYSQL_PASSWORD:-cinema-local}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-this-secret-before-deploying-2026}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-CinemaAdmin!123}
+      DEMO_CASHIER_PASSWORD: ${DEMO_CASHIER_PASSWORD:-CinemaCashier!123}
+      DEMO_CHECKER_PASSWORD: ${DEMO_CHECKER_PASSWORD:-CinemaChecker!123}
+      DEMO_CUSTOMER_PASSWORD: ${DEMO_CUSTOMER_PASSWORD:-CinemaCustomer!123}
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  catalog-service:
+    build:
+      context: ./services
+      dockerfile: Dockerfile
+      args:
+        SERVICE_MODULE: catalog-service
+    environment:
+      DB_URL: jdbc:mysql://mysql:3306/cinema_catalog?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      DB_USER: cinema
+      DB_PASSWORD: ${MYSQL_PASSWORD:-cinema-local}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-this-secret-before-deploying-2026}
+      TMDB_ACCESS_TOKEN: ${TMDB_ACCESS_TOKEN:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  booking-service:
+    build:
+      context: ./services
+      dockerfile: Dockerfile
+      args:
+        SERVICE_MODULE: booking-service
+    environment:
+      DB_URL: jdbc:mysql://mysql:3306/cinema_booking?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      DB_USER: cinema
+      DB_PASSWORD: ${MYSQL_PASSWORD:-cinema-local}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-this-secret-before-deploying-2026}
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  api-gateway:
+    build: ./gateway
+    ports:
+      - "8080:80"
+    depends_on:
+      - identity-service
+      - catalog-service
+      - booking-service
+
+  frontend:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    environment:
+      API_GATEWAY_URL: http://api-gateway:80
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - cinema-frontend-node-modules:/app/node_modules
+    depends_on:
+      - api-gateway
+
+volumes:
+  cinema-mysql-data:
+  cinema-frontend-node-modules:
