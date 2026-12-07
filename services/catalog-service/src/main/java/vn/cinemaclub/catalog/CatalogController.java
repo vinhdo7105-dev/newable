@@ -14,6 +14,7 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -30,11 +31,43 @@ import org.springframework.web.server.ResponseStatusException;
 public class CatalogController {
     private final JdbcTemplate jdbc;
     private final TmdbMovieService tmdbMovieService;
+    private final GeminiMovieAgentService geminiMovieAgentService;
 
-    public CatalogController(JdbcTemplate jdbc, TmdbMovieService tmdbMovieService) {
+    @Autowired
+    public CatalogController(
+            JdbcTemplate jdbc,
+            TmdbMovieService tmdbMovieService,
+            GeminiMovieAgentService geminiMovieAgentService) {
         this.jdbc = jdbc;
         this.tmdbMovieService = tmdbMovieService;
+        this.geminiMovieAgentService = geminiMovieAgentService;
     }
+
+    CatalogController(JdbcTemplate jdbc, TmdbMovieService tmdbMovieService) {
+        this.jdbc = jdbc;
+        this.tmdbMovieService = tmdbMovieService;
+        this.geminiMovieAgentService = null;
+    }
+
+    @PostMapping("/tmdb/agent")
+    public GeminiMovieAgentService.AgentAnswer answerTmdbAgent(
+            @Valid @RequestBody AgentQuestion request) {
+        return geminiMovieAgentService.answer(
+                request.message(),
+                request.history(),
+                request.contextMovieId(),
+                request.contextPersonId(),
+                request.contextPersonName());
+    }
+
+    public record AgentQuestion(
+            @NotBlank(message = "Câu hỏi không được để trống.")
+            @Size(max = 500, message = "Câu hỏi tối đa 500 ký tự.") String message,
+            @Valid @Size(max = 8, message = "Chỉ hỗ trợ tối đa 8 tin nhắn lịch sử.")
+            List<GeminiMovieAgentService.ConversationMessage> history,
+            @Positive Integer contextMovieId,
+            @Positive Integer contextPersonId,
+            @Size(max = 100) String contextPersonName) {}
 
     @GetMapping("/tmdb/search")
     public TmdbMovieService.TmdbMoviePage searchTmdbMovies(
@@ -51,6 +84,14 @@ public class CatalogController {
     public TmdbMovieService.TmdbMoviePage nowPlayingMovies(
             @RequestParam(defaultValue = "1") int page) {
         return tmdbMovieService.nowPlaying(page);
+    }
+
+    @GetMapping("/tmdb/{tmdbId}")
+    public TmdbMovieService.TmdbMovieDetails tmdbMovieDetails(@PathVariable long tmdbId) {
+        if (tmdbId < 1 || tmdbId > Integer.MAX_VALUE) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "TMDB ID không hợp lệ.");
+        }
+        return tmdbMovieService.details((int) tmdbId);
     }
 
     @GetMapping("/movies")

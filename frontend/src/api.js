@@ -38,6 +38,30 @@ export function getNowPlayingMovies(page, { signal } = {}) {
   return request(`/api/catalog/tmdb/now-playing?page=${page}`, { signal })
 }
 
+export function getTmdbMovieDetails(tmdbId, { signal } = {}) {
+  return request(`/api/catalog/tmdb/${tmdbId}`, { signal })
+}
+
+export function askTmdbMovieAgent(message, {
+  signal,
+  history = [],
+  contextMovieId = null,
+  contextPersonId = null,
+  contextPersonName = null,
+} = {}) {
+  return request('/api/catalog/tmdb/agent', {
+    method: 'POST',
+    body: JSON.stringify({
+      message,
+      history,
+      contextMovieId,
+      contextPersonId,
+      contextPersonName,
+    }),
+    signal,
+  })
+}
+
 export async function getAllNowPlayingMovies({ signal } = {}) {
   const firstPage = await getNowPlayingMovies(1, { signal })
   const remainingPages = await Promise.all(
@@ -82,6 +106,10 @@ export function cancelBooking(token, reference) {
     token,
     method: 'POST',
   })
+}
+
+export function getBooking(token, reference, { signal } = {}) {
+  return request(`/api/booking/bookings/${encodeURIComponent(reference)}`, { token, signal })
 }
 
 export function demoPayment(token, reference, idempotencyKey) {

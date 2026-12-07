@@ -1,7 +1,9 @@
 package vn.cinemaclub.catalog;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
@@ -49,6 +51,120 @@ public class TmdbMovieService {
     public TmdbMoviePage nowPlaying(int page) {
         validatePage(page);
         return fetchPage("/movie/now_playing", null, page);
+    }
+
+    public TmdbPerson searchPerson(String searchTerm) {
+        JsonNode response = fetchResponse("/search/person", searchTerm, 1);
+        JsonNode results = response.path("results");
+        if (!results.isArray()) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "TMDB trả về cấu trúc dữ liệu diễn viên không hợp lệ.");
+        }
+        for (JsonNode result : results) {
+            JsonNode id = result.path("id");
+            String name = text(result, "name");
+            if (id.canConvertToInt() && !name.isBlank()) {
+                return new TmdbPerson(id.intValue(), name, text(result, "known_for_department"));
+            }
+        }
+        return null;
+    }
+
+    public TmdbPersonProfile personDetails(int personId) {
+        if (accessToken.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "TMDB API chưa được cấu hình. Hãy thiết lập biến TMDB_ACCESS_TOKEN trong .env.");
+        }
+
+        JsonNode response;
+        try {
+            response = restClient.get()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/person/" + personId)
+                            .queryParam("language", "en-US")
+                            .build())
+                    .retrieve()
+                    .body(JsonNode.class);
+        } catch (RestClientResponseException exception) {
+            logger.warn("TMDB person details failed with HTTP status {}", exception.getStatusCode());
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "TMDB từ chối yêu cầu tra cứu thông tin diễn viên.",
+                    exception);
+        } catch (RestClientException exception) {
+            logger.warn("Unable to reach TMDB person details endpoint", exception);
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "Không thể kết nối TMDB API.", exception);
+        }
+        if (response == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "TMDB trả về dữ liệu diễn viên rỗng.");
+        }
+        return parsePersonDetails(response);
+    }
+
+    public TmdbPersonCredits personMovieCredits(int personId) {
+        if (accessToken.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "TMDB API chưa được cấu hình. Hãy thiết lập biến TMDB_ACCESS_TOKEN trong .env.");
+        }
+
+        JsonNode response;
+        try {
+            response = restClient.get()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/person/" + personId + "/movie_credits")
+                            .queryParam("language", "vi-VN")
+                            .build())
+                    .retrieve()
+                    .body(JsonNode.class);
+        } catch (RestClientResponseException exception) {
+            logger.warn("TMDB person credits failed with HTTP status {}", exception.getStatusCode());
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "TMDB từ chối yêu cầu tra cứu phim của diễn viên.",
+                    exception);
+        } catch (RestClientException exception) {
+            logger.warn("Unable to reach TMDB person credits endpoint", exception);
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "Không thể kết nối TMDB API.", exception);
+        }
+        if (response == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "TMDB trả về dữ liệu phim của diễn viên rỗng.");
+        }
+        return parsePersonMovieCredits(response);
+    }
+
+    public TmdbMovieDetails details(int tmdbId) {
+        if (accessToken.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "TMDB API chưa được cấu hình. Hãy thiết lập biến TMDB_ACCESS_TOKEN trong .env.");
+        }
+
+        try {
+            JsonNode response = restClient.get()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/movie/" + tmdbId)
+                            .queryParam("language", "vi-VN")
+                            .queryParam("append_to_response", "credits")
+                            .build())
+                    .retrieve()
+                    .body(JsonNode.class);
+            if (response == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "TMDB trả về dữ liệu rỗng.");
+            }
+            return parseDetails(response);
+        } catch (RestClientResponseException exception) {
+            logger.warn("TMDB details failed with HTTP status {}", exception.getStatusCode());
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "TMDB từ chối yêu cầu. Kiểm tra API token và giới hạn truy cập.",
+                    exception);
+        } catch (RestClientException exception) {
+            logger.warn("Unable to reach TMDB API", exception);
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Không thể kết nối TMDB API.", exception);
+        }
     }
 
     private void validatePage(int page) {
@@ -222,6 +338,146 @@ public class TmdbMovieService {
         return result;
     }
 
+    TmdbMovieDetails parseDetails(JsonNode movie) {
+        List<String> genres = new ArrayList<>();
+        for (JsonNode genre : movie.path("genres")) {
+            String name = text(genre, "name");
+            if (!name.isBlank()) {
+                genres.add(name);
+            }
+        }
+
+        List<TmdbCastMember> cast = new ArrayList<>();
+        JsonNode castNodes = movie.path("credits").path("cast");
+        if (castNodes.isArray()) {
+            int added = 0;
+            for (JsonNode member : castNodes) {
+                if (added >= 8) {
+                    break;
+                }
+                String name = text(member, "name");
+                String character = text(member, "character");
+                JsonNode personId = member.path("id");
+                if (!name.isBlank() && personId.canConvertToInt()) {
+                    cast.add(new TmdbCastMember(personId.intValue(), name, character));
+                    added++;
+                }
+            }
+        }
+
+        List<String> directors = new ArrayList<>();
+        List<TmdbPerson> directorPeople = new ArrayList<>();
+        JsonNode crewNodes = movie.path("credits").path("crew");
+        if (crewNodes.isArray()) {
+            for (JsonNode member : crewNodes) {
+                if ("Director".equals(text(member, "job"))) {
+                    String name = text(member, "name");
+                    JsonNode personId = member.path("id");
+                    if (!name.isBlank() && personId.canConvertToInt()) {
+                        directors.add(name);
+                        directorPeople.add(new TmdbPerson(personId.intValue(), name, "Directing"));
+                    }
+                }
+            }
+        }
+
+        String posterPath = text(movie, "poster_path");
+        String backdropPath = text(movie, "backdrop_path");
+        JsonNode rating = movie.path("vote_average");
+        return new TmdbMovieDetails(
+                movie.path("id").asInt(),
+                text(movie, "title"),
+                text(movie, "original_title"),
+                text(movie, "release_date"),
+                text(movie, "overview"),
+                movie.path("runtime").isNumber() ? movie.path("runtime").asInt() : null,
+                rating.isNumber() ? rating.doubleValue() : null,
+                genres,
+                posterPath.isBlank() ? "" : IMAGE_BASE_URL + posterPath,
+                backdropPath.isBlank() ? "" : "https://image.tmdb.org/t/p/original" + backdropPath,
+                cast,
+                directors,
+                directorPeople);
+    }
+
+    TmdbPersonCredits parsePersonMovieCredits(JsonNode response) {
+        JsonNode castNodes = response.path("cast");
+        JsonNode crewNodes = response.path("crew");
+        if (!castNodes.isArray() && !crewNodes.isArray()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "TMDB trả về danh sách phim của người làm phim không hợp lệ.");
+        }
+
+        Map<Integer, TmdbMovieCredit> moviesById = new LinkedHashMap<>();
+        if (castNodes.isArray()) {
+            for (JsonNode credit : castNodes) {
+                if (moviesById.size() >= 12) {
+                    break;
+                }
+                JsonNode id = credit.path("id");
+                String title = text(credit, "title");
+                if (id.canConvertToInt() && !title.isBlank()) {
+                    moviesById.putIfAbsent(id.intValue(), new TmdbMovieCredit(
+                            id.intValue(),
+                            title,
+                            text(credit, "release_date"),
+                            text(credit, "character").isBlank()
+                                    ? "Diễn viên"
+                                    : "vai " + text(credit, "character")));
+                }
+            }
+        }
+
+        int addedDirectorCredits = 0;
+        if (crewNodes.isArray()) {
+            for (JsonNode credit : crewNodes) {
+                if (addedDirectorCredits >= 12) {
+                    break;
+                }
+                if (!"Directing".equals(text(credit, "department"))
+                        || !text(credit, "job").matches("(?i)co-director|director")) {
+                    continue;
+                }
+                JsonNode id = credit.path("id");
+                String title = text(credit, "title");
+                if (!id.canConvertToInt() || title.isBlank()) {
+                    continue;
+                }
+                int movieId = id.intValue();
+                TmdbMovieCredit existing = moviesById.get(movieId);
+                if (existing == null) {
+                    moviesById.put(movieId, new TmdbMovieCredit(
+                            movieId, title, text(credit, "release_date"), "đạo diễn"));
+                } else if (!existing.role().contains("đạo diễn")) {
+                    moviesById.put(movieId, new TmdbMovieCredit(
+                            existing.id(),
+                            existing.title(),
+                            existing.releaseDate(),
+                            existing.role() + "; đạo diễn"));
+                }
+                addedDirectorCredits++;
+            }
+        }
+        return new TmdbPersonCredits(new ArrayList<>(moviesById.values()));
+    }
+
+    TmdbPersonProfile parsePersonDetails(JsonNode response) {
+        JsonNode id = response.path("id");
+        String name = text(response, "name");
+        if (!id.canConvertToInt() || name.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "TMDB trả về thông tin diễn viên không hợp lệ.");
+        }
+        return new TmdbPersonProfile(
+                id.intValue(),
+                name,
+                text(response, "known_for_department"),
+                text(response, "birthday"),
+                text(response, "place_of_birth"),
+                text(response, "deathday"),
+                text(response, "biography"));
+    }
+
     public record TmdbMovie(
             int id,
             String title,
@@ -234,6 +490,32 @@ public class TmdbMovieService {
             List<Integer> genreIds) {}
 
     public record TmdbMoviePage(int page, int totalPages, int totalResults, List<TmdbMovie> results) {}
+    public record TmdbPerson(int id, String name, String knownForDepartment) {}
+    public record TmdbPersonProfile(
+            int id,
+            String name,
+            String knownForDepartment,
+            String birthday,
+            String placeOfBirth,
+            String deathday,
+            String biography) {}
+    public record TmdbPersonCredits(List<TmdbMovieCredit> movies) {}
+    public record TmdbMovieCredit(int id, String title, String releaseDate, String role) {}
+    public record TmdbCastMember(int id, String name, String character) {}
+    public record TmdbMovieDetails(
+            int id,
+            String title,
+            String originalTitle,
+            String releaseDate,
+            String overview,
+            Integer runtime,
+            Double tmdbRating,
+            List<String> genres,
+            String posterUrl,
+            String backdropUrl,
+            List<TmdbCastMember> cast,
+            List<String> directors,
+            List<TmdbPerson> directorPeople) {}
 
     private record PageWindow(int totalPages, int startIndex, int endIndex) {}
 }

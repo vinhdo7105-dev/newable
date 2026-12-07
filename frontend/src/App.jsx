@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { cancelBooking as cancelBookingRequest, createShowtime as createShowtimeRequest, createStaff as createStaffRequest, demoPayment, disableStaff as disableStaffRequest, getAllNowPlayingMovies, getAuditoriums, getCatalogMovies, getCinemas, getNowPlayingMovies, getSeats, getShowtimes, holdSeats, initializeShowtimeSeats, listStaff, login, searchTmdbMoviePage, searchTmdbMovies, syncTmdbMovie as syncTmdbMovieRequest, validateTicket as validateTicketRequest } from './api'
+import QRCode from 'qrcode'
+import { askTmdbMovieAgent, cancelBooking as cancelBookingRequest, createShowtime as createShowtimeRequest, createStaff as createStaffRequest, demoPayment, disableStaff as disableStaffRequest, getAllNowPlayingMovies, getAuditoriums, getBooking, getCatalogMovies, getCinemas, getNowPlayingMovies, getSeats, getShowtimes, getTmdbMovieDetails, holdSeats, initializeShowtimeSeats, listStaff, login, searchTmdbMoviePage, searchTmdbMovies, syncTmdbMovie as syncTmdbMovieRequest, validateTicket as validateTicketRequest } from './api'
 import './App.css'
 
 const seatRows = ['A', 'B', 'C', 'D', 'E', 'F']
@@ -53,6 +54,10 @@ function formatShowtimeTime(value) {
   return Number.isNaN(date.getTime())
     ? ''
     : date.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+}
+
+function isBookingIntent(message) {
+  return /(?:đặt|mua)\s+vé|book\s+(?:a\s+)?ticket/i.test(message)
 }
 
 function mapTmdbMovie(movie, index, nowPlaying = false) {
@@ -174,6 +179,16 @@ function App() {
   const [selectedMovieDetail, setSelectedMovieDetail] = useState(null)
   const [movieDetailLoading, setMovieDetailLoading] = useState(false)
   const [movieDetailError, setMovieDetailError] = useState('')
+  const [agentOpen, setAgentOpen] = useState(false)
+  const [agentInput, setAgentInput] = useState('')
+  const [agentLoading, setAgentLoading] = useState(false)
+  const [agentDetails, setAgentDetails] = useState(null)
+  const [agentConversationMovie, setAgentConversationMovie] = useState(null)
+  const [agentConversationPerson, setAgentConversationPerson] = useState(null)
+  const [agentBooking, setAgentBooking] = useState(null)
+  const [agentMessages, setAgentMessages] = useState([
+    { role: 'assistant', text: 'Xin chào! Mình là trợ lý điện ảnh Cinema Club. Bạn có thể hỏi về bất kỳ bộ phim nào — nội dung, diễn viên, đạo diễn, hoặc đơn giản trò chuyện với mình.' },
+  ])
 
   const filteredMovies = useMemo(
     () => (search.trim().length >= 2 ? tmdbMovies : nowPlayingMovies)
@@ -345,6 +360,34 @@ function App() {
     return () => window.removeEventListener('popstate', syncRoute)
   }, [accessToken, authUser])
 
+  useEffect(() => {
+    if (!agentOpen) return undefined
+    const firstMovie = nowPlayingMovies[0]
+    if (!firstMovie?.id) return undefined
+    const controller = new AbortController()
+    setAgentLoading(true)
+    getTmdbMovieDetails(firstMovie.id, { signal: controller.signal })
+      .then((details) => {
+        if (!controller.signal.aborted) setAgentDetails(details)
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setAgentDetails(null)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setAgentLoading(false)
+      })
+    return () => controller.abort()
+  }, [agentOpen, nowPlayingMovies])
+
+  useEffect(() => {
+    if (!agentOpen) return undefined
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') setAgentOpen(false)
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [agentOpen])
+
   const openBooking = (movie, time, showtimeId) => {
     const showtime = showtimeRecords.find((item) => Number(item.id) === Number(showtimeId))
     setBookingReturnView(view)
@@ -415,6 +458,238 @@ function App() {
     setMovieDetailError('')
     setView('movie-detail')
     window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const addAgentTurn = (userText, assistantText) => {
+    setAgentMessages((current) => [
+      ...current,
+      ...(userText ? [{ role: 'user', text: userText }] : []),
+      { role: 'assistant', text: assistantText },
+    ])
+  }
+
+  const startAgentBooking = async () => {
+    setAgentBooking({ step: 'loading-movies' })
+    try {
+      const [nowPlaying, schedules] = await Promise.all([
+        getAllNowPlayingMovies(),
+        getShowtimes(),
+      ])
+      const currentTime = Date.now()
+      const availableMovies = nowPlaying
+        .map((movie, index) => attachTmdbShowtimes(mapTmdbMovie(movie, index, true), schedules))
+        .map((movie) => ({
+          ...movie,
+          availableShowtimes: schedules.filter((showtime) =>
+            Number(showtime.tmdb_id) === Number(movie.id)
+            && new Date(showtime.starts_at).getTime() > currentTime
+            && new Date(showtime.ends_at).getTime() > currentTime),
+        }))
+        .filter((movie) => movie.availableShowtimes.length > 0)
+      setShowtimeRecords(schedules)
+      if (availableMovies.length === 0) {
+        setAgentBooking(null)
+        addAgentTurn(
+          '',
+          'Hiện chưa có phim đang chiếu nào có suất chiếu sắp tới được mở bán. Bạn có thể quay lại sau khi rạp cập nhật lịch chiếu.',
+        )
+        return
+      }
+
+      setAgentBooking({ step: 'movies', movies: availableMovies })
+      addAgentTurn('', 'Được nhé! Chọn phim đang chiếu mà bạn muốn đặt vé:')
+    } catch (error) {
+      setAgentBooking(null)
+      addAgentTurn('', `Mình chưa tải được danh sách phim và suất chiếu: ${error.message}`)
+    }
+  }
+
+  const selectAgentBookingMovie = (movie) => {
+    setAgentBooking({
+      step: 'showtimes',
+      movie,
+      showtimes: movie.availableShowtimes,
+    })
+    addAgentTurn(movie.title, `Chọn suất chiếu cho phim ${movie.title}:`)
+  }
+
+  const selectAgentBookingShowtime = async (showtime) => {
+    const movie = agentBooking?.movie
+    if (!movie) return
+    addAgentTurn(
+      `${showtime.cinema_name} · ${formatShowtimeDate(showtime.starts_at)}`,
+      'Đang tải sơ đồ ghế...',
+    )
+    setAgentBooking({ step: 'loading-seats', movie, showtime })
+    try {
+      const inventory = await getSeats(showtime.id)
+      const availableSeats = inventory.filter((seat) => seat.status === 'AVAILABLE')
+      if (availableSeats.length === 0) {
+        setAgentBooking({ step: 'showtimes', movie, showtimes: movie.availableShowtimes, error: 'Suất chiếu này hiện không còn ghế trống.' })
+        return
+      }
+      setAgentBooking({
+        step: 'seats',
+        movie,
+        showtime,
+        seats: inventory,
+        selectedSeats: [],
+      })
+      addAgentTurn('', 'Chọn một hoặc nhiều ghế còn trống (tối đa 8 ghế):')
+    } catch (error) {
+      setAgentBooking({
+        step: 'showtimes',
+        movie,
+        showtimes: movie.availableShowtimes,
+        error: `Mình chưa tải được sơ đồ ghế: ${error.message}`,
+      })
+    }
+  }
+
+  const toggleAgentBookingSeat = (seatLabel) => {
+    setAgentBooking((current) => {
+      if (!current || current.step !== 'seats') return current
+      const selectedSeats = current.selectedSeats.includes(seatLabel)
+        ? current.selectedSeats.filter((seat) => seat !== seatLabel)
+        : current.selectedSeats.length < 8
+          ? [...current.selectedSeats, seatLabel]
+          : current.selectedSeats
+      return { ...current, selectedSeats, error: '' }
+    })
+  }
+
+  const holdAgentBookingSeats = async () => {
+    if (!agentBooking || agentBooking.step !== 'seats' || agentBooking.selectedSeats.length === 0) return
+    if (!accessToken || !authUser?.roles.includes('CUSTOMER')) {
+      addAgentTurn('', 'Đăng nhập bằng tài khoản khách hàng để giữ ghế và đặt vé. Chọn tài khoản khách hàng demo hoặc đăng nhập tài khoản của bạn.')
+      openLogin('customer')
+      return
+    }
+
+    setAgentBooking({ ...agentBooking, step: 'holding', error: '' })
+    try {
+      const hold = await holdSeats(accessToken, agentBooking.showtime.id, agentBooking.selectedSeats)
+      const qrCode = await QRCode.toDataURL(
+        `CINEMA-CLUB-DEMO|${hold.reference}|${hold.totalVnd}`,
+        { errorCorrectionLevel: 'M', margin: 1, width: 192 },
+      )
+      setAgentBooking({ ...agentBooking, step: 'payment', hold, qrCode, error: '' })
+      addAgentTurn(
+        '',
+        `Đã giữ ghế ${hold.seats.join(', ')} trong 5 phút. Đây là QR thanh toán demo — không trừ tiền thật. Sau khi xác nhận mô phỏng, mình sẽ kiểm tra trạng thái đơn với backend.`,
+      )
+    } catch (error) {
+      setAgentBooking({ ...agentBooking, step: 'seats', error: error.message })
+    }
+  }
+
+  const cancelAgentBookingHold = async () => {
+    if (!agentBooking?.hold || !accessToken) return
+    setAgentBooking({ ...agentBooking, step: 'cancelling', error: '' })
+    try {
+      await cancelBookingRequest(accessToken, agentBooking.hold.reference)
+      setAgentBooking(null)
+      addAgentTurn('', 'Đã hủy đơn và trả ghế về trạng thái trống. Bạn có thể bắt đầu đặt vé khác bất cứ lúc nào.')
+    } catch (error) {
+      setAgentBooking({ ...agentBooking, step: 'payment', error: error.message })
+    }
+  }
+
+  const confirmAgentDemoPayment = async () => {
+    if (!agentBooking?.hold || !accessToken) return
+    setAgentBooking({ ...agentBooking, step: 'checking-payment', error: '' })
+    try {
+      await demoPayment(accessToken, agentBooking.hold.reference, crypto.randomUUID())
+      let receipt = null
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        receipt = await getBooking(accessToken, agentBooking.hold.reference)
+        if (receipt.status === 'CONFIRMED' && receipt.ticketCodes?.length) break
+        await new Promise((resolve) => window.setTimeout(resolve, 750))
+      }
+      if (receipt?.status !== 'CONFIRMED' || !receipt.ticketCodes?.length) {
+        throw new Error('Backend chưa xác nhận thanh toán. Đơn vẫn đang được giữ; hãy kiểm tra lại sau.')
+      }
+      const ticketQrs = await Promise.all(receipt.ticketCodes.map(async (ticketCode) => ({
+        ticketCode,
+        qrCode: await QRCode.toDataURL(ticketCode, {
+          errorCorrectionLevel: 'M',
+          margin: 1,
+          width: 160,
+        }),
+      })))
+      const confirmedBooking = {
+        ...receipt,
+        movie: agentBooking.movie.title,
+        time: formatShowtimeDate(agentBooking.showtime.starts_at),
+        ticketCodes: receipt.ticketCodes,
+        code: receipt.ticketCodes[0],
+        seats: receipt.seats,
+      }
+      setBooking(confirmedBooking)
+      setAgentBooking({
+        ...agentBooking,
+        step: 'tickets',
+        receipt: confirmedBooking,
+        ticketQrs,
+        error: '',
+      })
+      addAgentTurn('', `Thanh toán demo đã được backend xác nhận. Vé của bạn đã phát hành cho ghế ${receipt.seats.join(', ')}.`)
+    } catch (error) {
+      setAgentBooking({ ...agentBooking, step: 'payment', error: error.message })
+    }
+  }
+
+  const sendAgentMessage = async (event) => {
+    event?.preventDefault()
+    const question = agentInput.trim()
+    if (!question || agentLoading) return
+
+    setAgentMessages((current) => [...current, { role: 'user', text: question }])
+    setAgentInput('')
+    setAgentLoading(true)
+
+    if (isBookingIntent(question)) {
+      await startAgentBooking()
+      setAgentLoading(false)
+      return
+    }
+
+    try {
+      const history = agentMessages
+        .slice(-8)
+        .map(({ role, text }) => ({ role, text }))
+      const result = await askTmdbMovieAgent(question, {
+        history,
+        contextMovieId: agentConversationMovie?.id ?? agentDetails?.id ?? null,
+        contextPersonId: agentConversationPerson?.id ?? null,
+        contextPersonName: agentConversationPerson?.name ?? null,
+      })
+      if (result.tmdbId) setAgentDetails({
+        id: result.tmdbId,
+        title: result.movieTitle,
+      })
+      if (result.tmdbId) {
+        setAgentConversationMovie({ id: result.tmdbId, title: result.movieTitle })
+        if (!result.personId && agentConversationMovie?.id !== result.tmdbId) {
+          setAgentConversationPerson(null)
+        }
+      }
+      if (result.personId) {
+        setAgentConversationPerson({ id: result.personId, name: result.personName })
+      }
+      setAgentMessages((current) => [...current, {
+        role: 'assistant',
+        text: result.answer,
+        model: result.model,
+      }])
+    } catch (error) {
+      setAgentMessages((current) => [...current, {
+        role: 'assistant',
+        text: `Mình chưa lấy được dữ liệu: ${error.message}`,
+      }])
+    } finally {
+      setAgentLoading(false)
+    }
   }
 
   const toggleSeat = (seat) => {
@@ -686,11 +961,68 @@ function App() {
                 </button>
                 <div className="hero-proof"><span><strong>{moviePageInfo.totalResults.toLocaleString('vi-VN')}</strong> phim đang chiếu từ TMDB</span></div>
               </div>
-              <div className="hero-art" aria-label="Minh họa phim điện ảnh" role="img">
+              <div className="hero-art" aria-label="Poster phim đang chiếu">
                 {nowPlayingMovies[0]?.posterUrl && <img className="hero-feature-poster" src={nowPlayingMovies[0].posterUrl} alt="" aria-hidden="true" />}
                 <div className="hero-orbit orbit-one" /><div className="hero-orbit orbit-two" />
                 <div className="hero-moon" /><div className="hero-mountain mountain-back" /><div className="hero-mountain mountain-front" />
                 <div className="hero-art-caption"><span>ĐANG CHIẾU</span><strong>{nowPlayingMovies[0]?.title || (tmdbLoading ? 'ĐANG TẢI...' : 'CINEMA CLUB')}</strong><small>NOW PLAYING · TMDB</small></div>
+                <div className={`hero-agent ${agentOpen ? 'hero-agent-open' : ''}`}>
+                  {agentOpen ? (
+                    <section className="agent-panel" aria-label="Trợ lý phim AI" aria-live="polite">
+                      <header className="agent-header">
+                        <div>
+                          <span className="agent-status-dot" />
+                          <strong>Trợ lý điện ảnh</strong>
+                          <small>TMDB AI Agent</small>
+                        </div>
+                        <button type="button" className="agent-close" aria-label="Đóng trợ lý phim" onClick={() => setAgentOpen(false)}><Icon name="x-lg" /></button>
+                      </header>
+                      <div className="agent-messages">
+                        {agentMessages.map((message, index) => (
+                          <div className={`agent-message agent-message-${message.role}`} key={`${message.role}-${index}`}>
+                            {message.role === 'assistant' && <span className="agent-avatar"><Icon name="robot" /></span>}
+                            <div className="agent-message-content">
+                              <p>{message.text}</p>
+                              {message.model === 'gemini-3.5-flash-lite' && <small className="agent-model-note">Đang dùng model dự phòng do Gemini 3.8 quá tải</small>}
+                            </div>
+                          </div>
+                        ))}
+                        {agentBooking && <BookingAssistantCard
+                          booking={agentBooking}
+                          onChooseMovie={selectAgentBookingMovie}
+                          onChooseShowtime={selectAgentBookingShowtime}
+                          onToggleSeat={toggleAgentBookingSeat}
+                          onHoldSeats={holdAgentBookingSeats}
+                          onCancelHold={cancelAgentBookingHold}
+                          onConfirmPayment={confirmAgentDemoPayment}
+                          onRestart={startAgentBooking}
+                        />}
+                        {agentLoading && <div className="agent-message agent-message-assistant"><span className="agent-avatar"><Icon name="robot" /></span><p className="agent-thinking"><i /><i /><i /></p></div>}
+                      </div>
+                      <div className="agent-suggestions">
+                        {[
+                          ['Nội dung phim này?', 'Nội dung'],
+                          ['Diễn viên chính?', 'Diễn viên'],
+                          ['Đạo diễn là ai?', 'Đạo diễn'],
+                          ['Đặt vé phim đang chiếu', 'Đặt vé'],
+                        ].map(([question, label]) => (
+                          <button type="button" key={question} onClick={() => setAgentInput(question)}>{label}</button>
+                        ))}
+                      </div>
+                      <form className="agent-form" onSubmit={sendAgentMessage}>
+                        <label className="sr-only" htmlFor="agent-question">Hỏi trợ lý về phim</label>
+                        <input id="agent-question" value={agentInput} onChange={(event) => setAgentInput(event.target.value)} placeholder="Hỏi về phim, diễn viên..." autoComplete="off" />
+                        <button type="submit" aria-label="Gửi câu hỏi" disabled={!agentInput.trim() || agentLoading}><Icon name="send-fill" /></button>
+                      </form>
+                    </section>
+                  ) : (
+                    <button type="button" className="agent-launcher" aria-label="Mở trợ lý hỏi đáp phim" aria-expanded="false" onClick={() => setAgentOpen(true)}>
+                      <span className="agent-launcher-icon"><Icon name="robot" /></span>
+                      <span><strong>Hỏi về phim</strong><small>AI · TMDB</small></span>
+                      <Icon name="chat-dots" />
+                    </button>
+                  )}
+                </div>
               </div>
             </section>
 
@@ -868,6 +1200,119 @@ function App() {
 
       {!protectedView && <footer className="site-footer"><div className="footer-inner"><button className="brand footer-brand" type="button" onClick={goHome}><span className="brand-mark"><Icon name="ticket-perforated-fill" /></span><span className="brand-copy">CINEMA<span>CLUB</span></span></button><span>© 2025 Cinema Club. Một thế giới điện ảnh trong tầm tay.</span><div><a href="#movie-list">Điều khoản</a><a href="#movie-list">Hỗ trợ</a></div></div></footer>}
 
+    </div>
+  )
+}
+
+function BookingAssistantCard({
+  booking,
+  onChooseMovie,
+  onChooseShowtime,
+  onToggleSeat,
+  onHoldSeats,
+  onCancelHold,
+  onConfirmPayment,
+  onRestart,
+}) {
+  const availableSeats = booking.seats?.filter((seat) => seat.status === 'AVAILABLE') || []
+  const selectedTotal = availableSeats
+    .filter((seat) => booking.selectedSeats?.includes(seat.seat_label))
+    .reduce((total, seat) => total + Number(seat.price_vnd || 0), 0)
+
+  return (
+    <div className="agent-message agent-message-assistant agent-booking-message">
+      <span className="agent-avatar"><Icon name="ticket-perforated" /></span>
+      <div className="agent-booking-card">
+        {booking.step === 'loading-movies' && <p role="status">Đang tìm phim đang chiếu và suất còn mở bán...</p>}
+        {booking.step === 'movies' && <>
+          <strong>Chọn phim</strong>
+          <div className="agent-booking-movies">
+            {booking.movies.slice(0, 12).map((movie) => (
+              <button type="button" key={movie.id} onClick={() => onChooseMovie(movie)}>
+                {movie.posterUrl && <img src={movie.posterUrl} alt="" />}
+                <span>{movie.title}</span>
+              </button>
+            ))}
+          </div>
+        </>}
+        {booking.step === 'showtimes' && <>
+          <strong>Suất chiếu · {booking.movie.title}</strong>
+          {booking.error && <p className="agent-booking-error" role="alert">{booking.error}</p>}
+          <div className="agent-booking-options">
+            {booking.showtimes.map((showtime) => (
+              <button type="button" key={showtime.id} onClick={() => onChooseShowtime(showtime)}>
+                <span>{formatShowtimeDate(showtime.starts_at)}</span>
+                <small>{showtime.cinema_name} · {showtime.auditorium_name} · {Number(showtime.base_price_vnd).toLocaleString('vi-VN')}đ</small>
+              </button>
+            ))}
+          </div>
+          <button type="button" className="agent-booking-quiet" onClick={onRestart}>Chọn phim khác</button>
+        </>}
+        {booking.step === 'loading-seats' && <p role="status">Đang tải sơ đồ ghế...</p>}
+        {booking.step === 'seats' && <>
+          <strong>{booking.movie.title} · {formatShowtimeDate(booking.showtime.starts_at)}</strong>
+          <small>{booking.showtime.cinema_name} · {booking.showtime.auditorium_name}</small>
+          <div className="agent-seat-grid" role="group" aria-label="Chọn ghế trong chat">
+            {booking.seats.map((seat) => {
+              const isAvailable = seat.status === 'AVAILABLE'
+              const isSelected = booking.selectedSeats.includes(seat.seat_label)
+              const maxed = booking.selectedSeats.length >= 8 && !isSelected
+              return (
+                <button
+                  type="button"
+                  key={seat.seat_label}
+                  disabled={!isAvailable || maxed}
+                  aria-pressed={isSelected}
+                  aria-label={`Ghế ${seat.seat_label}, ${!isAvailable ? 'không còn trống' : isSelected ? 'đang chọn' : 'còn trống'}`}
+                  className={isSelected ? 'selected' : ''}
+                  onClick={() => onToggleSeat(seat.seat_label)}
+                >
+                  {seat.seat_label}
+                </button>
+              )
+            })}
+          </div>
+          {booking.error && <p className="agent-booking-error" role="alert">{booking.error}</p>}
+          <div className="agent-booking-footer">
+            <span>{booking.selectedSeats.length
+              ? `${booking.selectedSeats.join(', ')} · ${selectedTotal.toLocaleString('vi-VN')}đ`
+              : 'Chọn tối đa 8 ghế'}</span>
+            <button type="button" disabled={!booking.selectedSeats.length} onClick={onHoldSeats}>
+              Giữ ghế & thanh toán
+            </button>
+          </div>
+          <button type="button" className="agent-booking-quiet" onClick={onRestart}>Chọn suất khác</button>
+        </>}
+        {booking.step === 'holding' && <p role="status">Đang giữ ghế với booking backend...</p>}
+        {booking.step === 'payment' && <>
+          <strong>Thanh toán mô phỏng · {booking.hold.totalVnd.toLocaleString('vi-VN')}đ</strong>
+          <p>Đơn {booking.hold.reference} · giữ ghế đến {formatShowtimeDate(booking.hold.expiresAt)}.</p>
+          <img className="agent-payment-qr" src={booking.qrCode} alt={`QR demo cho đơn ${booking.hold.reference}`} />
+          <small className="agent-demo-note">QR demo để kiểm thử luồng, không phải mã chuyển khoản và không trừ tiền.</small>
+          {booking.error && <p className="agent-booking-error" role="alert">{booking.error}</p>}
+          <div className="agent-booking-footer">
+            <button type="button" className="agent-booking-danger" onClick={onCancelHold}>Hủy đơn</button>
+            <button type="button" onClick={onConfirmPayment}>Xác nhận thanh toán demo</button>
+          </div>
+        </>}
+        {booking.step === 'checking-payment' && <p role="status">Đang hỏi backend trạng thái thanh toán và chờ phát hành vé...</p>}
+        {booking.step === 'cancelling' && <p role="status">Đang hủy đơn và trả ghế...</p>}
+        {booking.step === 'tickets' && <>
+          <strong>Backend đã xác nhận · Vé điện tử</strong>
+          <p>{booking.receipt.movie} · {booking.receipt.time}</p>
+          <p>Ghế {booking.receipt.seats.join(', ')} · Đơn {booking.receipt.reference}</p>
+          <div className="agent-issued-tickets">
+            {booking.ticketQrs.map(({ ticketCode, qrCode }) => (
+              <div key={ticketCode}>
+                <img src={qrCode} alt={`Mã QR vé ${ticketCode}`} />
+                <strong>{ticketCode}</strong>
+              </div>
+            ))}
+          </div>
+          <small>Đưa mã QR hoặc mã vé cho nhân viên soát vé tại rạp.</small>
+          <button type="button" className="agent-booking-quiet" onClick={onRestart}>Đặt vé khác</button>
+        </>}
+      </div>
     </div>
   )
 }

@@ -44,6 +44,89 @@ class TmdbMovieServiceTest {
     }
 
     @Test
+    void mapsTmdbPersonIdsForMovieCast() throws Exception {
+        var response = new ObjectMapper().readTree("""
+                {
+                  "id": 603,
+                  "title": "The Matrix",
+                  "credits": {
+                    "cast": [{
+                      "id": 6384,
+                      "name": "Keanu Reeves",
+                      "character": "Neo"
+                    }],
+                    "crew": [{
+                      "id": 933,
+                      "name": "Lana Wachowski",
+                      "job": "Director"
+                    }]
+                  }
+                }
+                """);
+
+        var details = service.parseDetails(response);
+
+        assertEquals(6384, details.cast().get(0).id());
+        assertEquals("Keanu Reeves", details.cast().get(0).name());
+        assertEquals("Neo", details.cast().get(0).character());
+        assertEquals(933, details.directorPeople().get(0).id());
+        assertEquals("Lana Wachowski", details.directorPeople().get(0).name());
+    }
+
+    @Test
+    void mapsActingAndDirectingMoviesFromTmdbPersonCredits() throws Exception {
+        var response = new ObjectMapper().readTree("""
+                {
+                  "cast": [{
+                    "id": 603,
+                    "title": "The Matrix",
+                    "release_date": "1999-03-30",
+                    "character": "Neo"
+                  }],
+                  "crew": [{
+                    "id": 27205,
+                    "title": "Inception",
+                    "release_date": "2010-07-15",
+                    "department": "Directing",
+                    "job": "Director"
+                  }]
+                }
+                """);
+
+        var credits = service.parsePersonMovieCredits(response);
+
+        assertEquals(2, credits.movies().size());
+        assertEquals(603, credits.movies().get(0).id());
+        assertEquals("The Matrix", credits.movies().get(0).title());
+        assertEquals("vai Neo", credits.movies().get(0).role());
+        assertEquals(27205, credits.movies().get(1).id());
+        assertEquals("đạo diễn", credits.movies().get(1).role());
+    }
+
+    @Test
+    void mapsTmdbPersonProfileForBiographyQuestions() throws Exception {
+        var response = new ObjectMapper().readTree("""
+                {
+                  "id": 6384,
+                  "name": "Keanu Reeves",
+                  "known_for_department": "Acting",
+                  "birthday": "1964-09-02",
+                  "place_of_birth": "Beirut, Lebanon",
+                  "deathday": null,
+                  "biography": "Keanu Charles Reeves is a Canadian actor."
+                }
+                """);
+
+        var profile = service.parsePersonDetails(response);
+
+        assertEquals(6384, profile.id());
+        assertEquals("Keanu Reeves", profile.name());
+        assertEquals("1964-09-02", profile.birthday());
+        assertEquals("Beirut, Lebanon", profile.placeOfBirth());
+        assertEquals("Keanu Charles Reeves is a Canadian actor.", profile.biography());
+    }
+
+    @Test
     void reportsMissingAccessTokenInsteadOfFallingBack() {
         ResponseStatusException exception = assertThrows(
                 ResponseStatusException.class,

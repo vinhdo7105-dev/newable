@@ -48,6 +48,7 @@ services:
       DB_PASSWORD: ${MYSQL_PASSWORD:-cinema-local}
       JWT_SECRET: ${JWT_SECRET:-dev-only-change-this-secret-before-deploying-2026}
       TMDB_ACCESS_TOKEN: ${TMDB_ACCESS_TOKEN:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     depends_on:
       mysql:
         condition: service_healthy
