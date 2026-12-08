@@ -128,6 +128,25 @@ export function validateTicket(token, ticketCode) {
   })
 }
 
+export function searchStaffBookings(token, query = '') {
+  return request(`/api/booking/staff/bookings?query=${encodeURIComponent(query)}`, { token })
+}
+
+export function cancelStaffBooking(token, reference) {
+  return request(`/api/booking/staff/bookings/${encodeURIComponent(reference)}/cancel`, {
+    token,
+    method: 'POST',
+  })
+}
+
+export function changeStaffBooking(token, reference, showtimeId, seats) {
+  return request(`/api/booking/staff/bookings/${encodeURIComponent(reference)}/change`, {
+    token,
+    method: 'POST',
+    body: JSON.stringify({ showtimeId, seats }),
+  })
+}
+
 export function createMovie(token, movie) {
   return request('/api/catalog/admin/movies', {
     token,

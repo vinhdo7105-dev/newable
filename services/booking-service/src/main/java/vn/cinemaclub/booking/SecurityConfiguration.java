@@ -47,6 +47,7 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/v1/bookings/holds").hasAnyRole("CUSTOMER", "STAFF_CASHIER", "ADMIN")
                         .requestMatchers("/api/v1/bookings/*/demo-payment").hasAnyRole("CUSTOMER", "STAFF_CASHIER", "ADMIN")
                         .requestMatchers("/api/v1/staff/tickets/**").hasAnyRole("STAFF_CHECKER", "ADMIN")
+                        .requestMatchers("/api/v1/staff/bookings/**").hasAnyRole("STAFF_CASHIER", "STAFF_CHECKER", "ADMIN")
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(resourceServer -> resourceServer

@@ -93,4 +93,36 @@ class BookingServiceTest {
 
         verify(jdbc, org.mockito.Mockito.never()).update(anyString(), any(Object[].class));
     }
+
+    @Test
+    void staffCancellationVoidsTicketsAndReleasesSeatsBeforeShowtime() {
+        when(jdbc.queryForList(anyString(), any(Object[].class)))
+                .thenReturn(List.of(Map.of("id", 42L, "owner_email", "customer@cinema.demo",
+                        "cinema_id", 1, "seat_count", 1, "status", "CONFIRMED")))
+                .thenReturn(List.of(Map.of("ticket_status", "VALID")));
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(42L))).thenReturn(0);
+
+        Map<String, Object> result = bookingService.cancelStaffBooking(
+                "CN12345678", List.of("STAFF_CHECKER"), List.of(1));
+
+        assertThat(result).containsEntry("status", "CANCELLED");
+        verify(jdbc).update(contains("UPDATE tickets SET ticket_status = 'CANCELLED'"), eq(42L));
+        verify(jdbc).update(contains("UPDATE screening_seats SET status = 'AVAILABLE'"), eq(42L));
+        verify(jdbc).update(contains("UPDATE bookings SET status = 'CANCELLED'"), eq(42L));
+    }
+
+    @Test
+    void staffCancellationRejectsTicketsAlreadyCheckedIn() {
+        when(jdbc.queryForList(anyString(), any(Object[].class)))
+                .thenReturn(List.of(Map.of("id", 42L, "owner_email", "customer@cinema.demo",
+                        "cinema_id", 1, "seat_count", 1, "status", "CONFIRMED")))
+                .thenReturn(List.of(Map.of("ticket_status", "VALID", "checked_in_at", "2026-12-08 05:00:00")));
+
+        assertThatThrownBy(() -> bookingService.cancelStaffBooking(
+                "CN12345678", List.of("STAFF_CASHIER"), List.of(1)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        exception -> assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+
+        verify(jdbc, org.mockito.Mockito.never()).update(anyString(), any(Object[].class));
+    }
 }

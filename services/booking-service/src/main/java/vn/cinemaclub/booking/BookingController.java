@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -78,6 +79,32 @@ public class BookingController {
         return bookingService.validateTicket(request.ticketCode(), roles(jwt), cinemaIds(jwt));
     }
 
+    @GetMapping("/staff/bookings")
+    @PreAuthorize("hasAnyRole('STAFF_CASHIER', 'STAFF_CHECKER', 'ADMIN')")
+    public List<Map<String, Object>> staffBookings(
+            @RequestParam(defaultValue = "") String query,
+            @AuthenticationPrincipal Jwt jwt) {
+        return bookingService.searchStaffBookings(query, roles(jwt), cinemaIds(jwt));
+    }
+
+    @PostMapping("/staff/bookings/{reference}/cancel")
+    @PreAuthorize("hasAnyRole('STAFF_CASHIER', 'STAFF_CHECKER', 'ADMIN')")
+    public Map<String, Object> cancelStaffBooking(
+            @PathVariable String reference,
+            @AuthenticationPrincipal Jwt jwt) {
+        return bookingService.cancelStaffBooking(reference, roles(jwt), cinemaIds(jwt));
+    }
+
+    @PostMapping("/staff/bookings/{reference}/change")
+    @PreAuthorize("hasAnyRole('STAFF_CASHIER', 'STAFF_CHECKER', 'ADMIN')")
+    public Map<String, Object> changeStaffBooking(
+            @PathVariable String reference,
+            @Valid @RequestBody StaffBookingChangeRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+        return bookingService.changeStaffBooking(
+                reference, request.showtimeId(), request.seats(), roles(jwt), cinemaIds(jwt));
+    }
+
     @GetMapping("/admin/overview")
     @PreAuthorize("hasRole('ADMIN')")
     public Map<String, Object> overview() {
@@ -101,6 +128,10 @@ public class BookingController {
             @Size(max = 100) String idempotencyKey) {}
 
     public record TicketValidationRequest(@NotBlank @Size(max = 40) String ticketCode) {}
+
+    public record StaffBookingChangeRequest(
+            @Positive long showtimeId,
+            @NotEmpty @Size(max = 8) List<@NotBlank @Size(max = 8) String> seats) {}
 
     public record SeatInventoryRequest(@Positive long cinemaId, @Positive long priceVnd) {}
 }

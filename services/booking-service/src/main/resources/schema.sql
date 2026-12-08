@@ -39,10 +39,12 @@ CREATE TABLE IF NOT EXISTS payment_attempts (
 CREATE TABLE IF NOT EXISTS tickets (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   booking_id BIGINT NOT NULL,
-  screening_seat_id BIGINT NOT NULL UNIQUE,
+  screening_seat_id BIGINT NOT NULL,
   ticket_code VARCHAR(24) NOT NULL UNIQUE,
+  ticket_status VARCHAR(16) NOT NULL DEFAULT 'VALID',
   checked_in_at DATETIME NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_tickets_booking FOREIGN KEY (booking_id) REFERENCES bookings(id),
-  CONSTRAINT fk_tickets_screening_seat FOREIGN KEY (screening_seat_id) REFERENCES screening_seats(id)
+  CONSTRAINT fk_tickets_screening_seat FOREIGN KEY (screening_seat_id) REFERENCES screening_seats(id),
+  INDEX idx_tickets_screening_seat (screening_seat_id)
 );

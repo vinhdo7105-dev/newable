@@ -1,5 +1,11 @@
 INSERT IGNORE INTO cinemas (id, name, address, status)
-VALUES (1, 'CGV Vincom Center', '72 Lê Thánh Tôn, Quận 1, TP. Hồ Chí Minh', 'ACTIVE');
+VALUES (1, 'Cinema Club Demo Hà Nội', 'Cầu Giấy, Hà Nội', 'ACTIVE');
+
+UPDATE cinemas
+SET name = 'Cinema Club Demo Hà Nội',
+    address = 'Cầu Giấy, Hà Nội',
+    status = 'ACTIVE'
+WHERE id = 1;
 
 UPDATE cinemas SET status = CASE WHEN id = 1 THEN 'ACTIVE' ELSE 'INACTIVE' END;
 
